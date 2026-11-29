@@ -383,7 +383,7 @@ class TransformerEncoder(nn.Module):
         return self._encode_sequence(x, src_key_padding_mask=src_key_padding_mask)
 
 class MyoTextConv1dBlock(nn.Module):
-    def __init__(self, in_channels: int, out_channels: int = 128, kernel_width: int = 7, use_maxpool: bool = False) -> None:
+    def __init__(self, in_channels: int, out_channels: int = 128, kernel_width: int = 5, use_maxpool: bool = False) -> None:
         super().__init__()
         self.conv1d = nn.Conv1d(
             in_channels=in_channels,
@@ -421,39 +421,55 @@ class MyoTextBiLSTMBlock(nn.Module):
         return output # TNC
 
 class MyoTextAttentionBlock(nn.Module):
-    def __init__(self, hidden_dim: int = 256, attn_dim: int = 128) -> None:
+    def __init__(self, hidden_dim: int = 256, attn_dim: int = 128, use_vanilla: bool = False) -> None:
         super().__init__()
         self.rel_score = nn.Sequential(
             nn.Linear(hidden_dim, attn_dim),
             nn.Tanh(),
             nn.Linear(attn_dim, 1, bias=False),
         )
-        # self.softmax = nn.Softmax(dim=0)
-        # change added to break 89 Val/CER
-        self.sigmoid = nn.Sigmoid()
+        self.use_vanilla = use_vanilla
+        if self.use_vanilla:
+            self.softmax = nn.Softmax(dim=0)
+        else:
+            # change added to break 89 Val/CER
+            self.sigmoid = nn.Sigmoid()
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         rel_scores = self.rel_score(inputs)
-        weights = self.sigmoid(rel_scores)
+        weights = None
+        if self.use_vanilla:
+            weights = self.softmax(rel_scores)
+        else:
+            weights = self.sigmoid(rel_scores)
         context_vec = inputs * weights
-        # added residual pass to maintain gradient flow, fixed vanishing gradient
-        return inputs + context_vec # (T, N, hidden_dim)
+        if self.use_vanilla:
+            return context_vec
+        else:
+            # added residual pass to maintain gradient flow, fixed vanishing gradient
+            return inputs + context_vec # (T, N, hidden_dim)
 
 class MyoTextFullyConnectedBlock(nn.Module):
-    def __init__(self, input_dim: int = 256, hidden_dim: int = 128, num_classes: int = 26, dropout: float = 0.2) -> None:
+    def __init__(self, input_dim: int = 256, hidden_dim: int = 128, num_classes: int = 26, dropout: float = 0.2, use_vanilla: bool = False) -> None:
         super().__init__()
         self.fc1 = nn.Linear(input_dim, hidden_dim, bias=True)
         self.relu = nn.ReLU()
         self.dropout = nn.Dropout(p=dropout)
-        # self.batchnorm = nn.BatchNorm1d(hidden_dim) # removed to improve Val/CER
-        self.layernorm = nn.LayerNorm(hidden_dim)
+        self.use_vanilla = use_vanilla
+        if self.use_vanilla:
+            self.batchnorm = nn.BatchNorm1d(hidden_dim)
+        else:
+            # modified to improve Val/CER
+            self.layernorm = nn.LayerNorm(hidden_dim)
         self.fc2 = nn.Linear(hidden_dim, num_classes, bias=True)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         fc1_out = self.fc1(inputs)
         relu_out = self.relu(fc1_out)
-        drop_out = self.dropout(relu_out)
+        z = self.dropout(relu_out)
         # TNC -> NCT
-        # z = self.batchnorm(drop_out.movedim(0, -1)).movedim(-1, 0)
-        z = self.layernorm(drop_out)
+        if self.use_vanilla:
+            z = self.batchnorm(z.movedim(0, -1)).movedim(-1, 0)
+        else:
+            z = self.layernorm(z)
         return self.fc2(z) # (T, N, hidden_dim)

@@ -5,6 +5,7 @@ module:
   mlp_features: [384]
   block_channels: [128, 128]
   kernel_width: 5
+  use_vanilla: false
 
 datamodule:
   _target_: emg2qwerty.lightning.WindowedEMGDataModule

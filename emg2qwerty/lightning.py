@@ -285,6 +285,7 @@ class MyoTextCTCModule(TDSConvCTCModule):
             optimizer: DictConfig,
             lr_scheduler: DictConfig,
             decoder: DictConfig,
+            use_vanilla: bool,
     ) -> None:
         super().__init__(
             in_features=in_features,
@@ -297,7 +298,13 @@ class MyoTextCTCModule(TDSConvCTCModule):
         )
         self.save_hyperparameters()
         num_features = self.NUM_BANDS * mlp_features[-1]
-        
+        self.use_vanilla = use_vanilla
+
+        bilstm_dropout = 0.2
+        fc_dropout = 0.1
+        if self.use_vanilla:
+            fc_dropout = 0.2
+
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.model = nn.Sequential(
@@ -313,14 +320,14 @@ class MyoTextCTCModule(TDSConvCTCModule):
             nn.Flatten(start_dim=2),
             # add 2 convolutional blocks here
             MyoTextConv1dBlock(num_features, block_channels[0], kernel_width, use_maxpool=True),
-            MyoTextConv1dBlock(block_channels[0], block_channels[1], kernel_width, use_maxpool=False),
+            MyoTextConv1dBlock(block_channels[0], block_channels[1], kernel_width, use_maxpool=self.use_vanilla),
             # (T, N, block_channels[1])
             # BiLSTM layer here
-            MyoTextBiLSTMBlock(input_size=block_channels[1], hidden_size=128, num_layers=2, batch_first=False, dropout=0.2, bidirectional=True),
+            MyoTextBiLSTMBlock(input_size=block_channels[1], hidden_size=128, num_layers=2, batch_first=False, dropout=bilstm_dropout, bidirectional=True),
             # Attention layer here
             # (T, N, 256)
-            MyoTextAttentionBlock(256, 128),
-            MyoTextFullyConnectedBlock(256, 128, num_classes=charset().num_classes, dropout=0.1), # decreased dropout 0.2 -> 0.1
+            MyoTextAttentionBlock(256, 128, use_vanilla=self.use_vanilla),
+            MyoTextFullyConnectedBlock(256, 128, num_classes=charset().num_classes, dropout=fc_dropout, use_vanilla=self.use_vanilla), # decreased dropout 0.2 -> 0.1 (when use_vanilla = True)
             # (T, N, num_classes)
             nn.LogSoftmax(dim=-1),
             )
@@ -335,10 +342,10 @@ class MyoTextCTCModule(TDSConvCTCModule):
         N = len(input_lengths)
 
         emissions = self.forward(inputs)
-
         L1 = torch.div(input_lengths - (self.hparams.kernel_width - 1), 2, rounding_mode="floor")
-
         emission_lengths = L1 - (self.hparams.kernel_width - 1)
+        if self.use_vanilla:
+            emission_lengths = torch.div(emission_lengths, 2, rounding_mode="floor")
 
         loss = self.ctc_loss(
         log_probs=emissions,  # (T, N, num_classes)
