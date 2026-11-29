@@ -30,6 +30,8 @@ from emg2qwerty.modules import (
     MyoTextAttentionBlock,
     MyoTextFullyConnectedBlock,
     TransformerEncoder,
+    ConformerEncoder,
+    ConvTransformerEncoder,
 )
 from emg2qwerty.transforms import Transform
 
