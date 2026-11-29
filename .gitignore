@@ -56,3 +56,4 @@ wikitext-103-raw*
 
 # checkpoints
 *.ckpt
+sweep_logs/
