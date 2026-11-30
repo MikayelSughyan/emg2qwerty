@@ -1,0 +1,20 @@
+# @package _global_
+module:
+  _target_: emg2qwerty.lightning.ConformerCTCModule
+  in_features: 528  # freq * channels = (n_fft // 2 + 1) * 16
+  mlp_features: [384]
+  d_model: 256
+  nhead: 4
+  num_layers: 4
+  dim_feedforward: 1024
+  conv_kernel_size: 31 # ~0.5 sec local receptive field at 62.5Hz per block
+  dropout: 0.1
+  downsample_stride: 2 # Downsamples from 125Hz to 62.5Hz
+  stem_kernel_size: 5
+  eval_chunk_size: 250 # ~4 sec chunks at 125Hz fpr whole-session test evaluation
+  eval_chunk_context: 32 # ~0.5 sec overlap context on each side
+
+datamodule:
+  _target_: emg2qwerty.lightning.WindowedEMGDataModule
+  window_length: 8000  # 4 sec windows for 2kHz EMG
+  padding: [0, 0]
