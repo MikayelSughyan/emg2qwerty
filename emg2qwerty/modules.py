@@ -475,6 +475,139 @@ class MyoTextFullyConnectedBlock(nn.Module):
             z = self.layernorm(z)
         return self.fc2(z) # (T, N, hidden_dim)
 
+def _apply_rotary_emb(
+    x: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+) -> torch.Tensor:
+    """Apply rotary positional embeddings to a (N, H, T, head_dim) tensor."""
+    x1 = x[..., 0::2]
+    x2 = x[..., 1::2]
+    out = torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1)
+    return out.flatten(-2)
+
+class RotaryMultiheadSelfAttention(nn.Module):
+    """Multi-head self-attention with Rotary Positional Embeddings (RoPE)
+    using PyTorch's fused ``scaled_dot_product_attention``.
+
+    Operates on batch-first tensors of shape (N, T, d_model).
+
+    Args:
+        d_model (int): Model embedding dimension.
+        nhead (int): Number of attention heads. ``d_model // nhead`` must be
+            even for rotary embeddings.
+        dropout (float): Attention and output projection dropout probability.
+            (default: 0.1)
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        nhead: int,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        assert d_model % nhead == 0, "d_model must be divisible by nhead"
+        head_dim = d_model // nhead
+        assert head_dim % 2 == 0, "head_dim (d_model // nhead) must be even for RoPE"
+
+        self.d_model = d_model
+        self.nhead = nhead
+        self.head_dim = head_dim
+        self.attn_dropout_p = dropout
+
+        self.qkv = nn.Linear(d_model, 3 * d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.out_dropout = nn.Dropout(dropout)
+
+        self._cos_cache: torch.Tensor | None = None
+        self._sin_cache: torch.Tensor | None = None
+
+    def _get_rotary_cache(
+        self, seq_len: int, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if (
+            self._cos_cache is None
+            or self._sin_cache is None
+            or self._cos_cache.size(2) < seq_len
+            or self._cos_cache.device != device
+        ):
+            inv_freq = 1.0 / (
+                10000.0
+                ** (
+                    torch.arange(
+                        0, self.head_dim, 2, device=device, dtype=torch.float32
+                    )
+                    / self.head_dim
+                )
+            )
+            positions = torch.arange(seq_len, device=device, dtype=torch.float32)
+            freqs = torch.outer(positions, inv_freq)
+            self._cos_cache = freqs.cos().unsqueeze(0).unsqueeze(0)
+            self._sin_cache = freqs.sin().unsqueeze(0).unsqueeze(0)
+        return self._cos_cache[:, :, :seq_len, :], self._sin_cache[:, :, :seq_len, :]
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        key_padding_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        N, T, D = x.shape
+        qkv = self.qkv(x).reshape(N, T, 3, self.nhead, self.head_dim)
+        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)  # (N, H, T, head_dim)
+
+        cos, sin = self._get_rotary_cache(T, x.device)
+        cos = cos.to(dtype=q.dtype)
+        sin = sin.to(dtype=q.dtype)
+        q = _apply_rotary_emb(q, cos, sin)
+        k = _apply_rotary_emb(k, cos, sin)
+
+        attn_mask: torch.Tensor | None = None
+        all_masked: torch.Tensor | None = None
+        if key_padding_mask is not None and key_padding_mask.any():
+            all_masked = key_padding_mask.all(dim=1)
+            valid_mask = ~key_padding_mask  # SDPA expects True = attend
+            if all_masked.any():
+                valid_mask = valid_mask.clone()
+                valid_mask[all_masked, 0] = True
+            attn_mask = valid_mask[:, None, None, :]
+
+        out = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=self.attn_dropout_p if self.training else 0.0,
+        )
+        if all_masked is not None and all_masked.any():
+            out = out.masked_fill(all_masked.view(N, 1, 1, 1), 0.0)
+
+        out = out.transpose(1, 2).reshape(N, T, D)
+        return self.out_dropout(self.out_proj(out))
+
+
+class ConformerFeedForward(nn.Module):
+    """Pre-norm SiLU feed-forward sublayer for Conformer Macaron blocks."""
+
+    def __init__(
+        self,
+        d_model: int,
+        dim_feedforward: int,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.LayerNorm(d_model),
+            nn.Linear(d_model, dim_feedforward),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(dim_feedforward, d_model),
+            nn.Dropout(dropout),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
 class ConformerFeedForward(nn.Module):
     """Pre-norm SiLU feed-forward sublayer for Conformer Macaron blocks."""
 
