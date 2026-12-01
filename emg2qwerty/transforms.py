@@ -4,12 +4,14 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 import torchaudio
 
 
@@ -208,7 +210,9 @@ class SpecAugment:
             uniformly sampled from 0. (default: 0)
         iid_freq_masks (int): Whether to apply different frequency masks to
             each band/channel (default: True)
-        mask_value (float): Value to assign to the masked columns (default: 0.)
+        mask_value (float | None): Value to assign to the masked columns.
+            If None, fills masked regions with the per-sample spectrogram mean.
+            (default: 0.)
     """
 
     n_time_masks: int = 0
@@ -217,7 +221,7 @@ class SpecAugment:
     n_freq_masks: int = 0
     freq_mask_param: int = 0
     iid_freq_masks: bool = True
-    mask_value: float = 0.0
+    mask_value: float | None = 0.0
 
     def __post_init__(self) -> None:
         self.time_mask = torchaudio.transforms.TimeMasking(
@@ -230,16 +234,219 @@ class SpecAugment:
     def __call__(self, specgram: torch.Tensor) -> torch.Tensor:
         # (T, ..., C, freq) -> (..., C, freq, T)
         x = specgram.movedim(0, -1)
+        fill_value = (
+            float(x.mean().item()) if self.mask_value is None else self.mask_value
+        )
 
         # Time masks
         n_t_masks = np.random.randint(self.n_time_masks + 1)
         for _ in range(n_t_masks):
-            x = self.time_mask(x, mask_value=self.mask_value)
+            x = self.time_mask(x, mask_value=fill_value)
 
         # Frequency masks
         n_f_masks = np.random.randint(self.n_freq_masks + 1)
         for _ in range(n_f_masks):
-            x = self.freq_mask(x, mask_value=self.mask_value)
+            x = self.freq_mask(x, mask_value=fill_value)
 
         # (..., C, freq, T) -> (T, ..., C, freq)
         return x.movedim(-1, 0)
+
+
+@dataclass
+class FractionalBandRotation:
+    """Applies continuous circular band rotation by linearly interpolating
+    adjacent electrode channels. Intended to be wrapped with ``ForEach`` so
+    left and right wristbands rotate independently.
+
+    Args:
+        max_shift (float): Maximum absolute rotation in electrode units
+            (e.g., 1.0 corresponds to +/-22.5 deg for a 16-electrode band).
+            (default: 1.0)
+        channel_dim (int): The electrode channel dimension. (default: -1)
+        p (float): Probability of applying the rotation. (default: 1.0)
+    """
+
+    max_shift: float = 1.0
+    channel_dim: int = -1
+    p: float = 1.0
+
+    def __post_init__(self) -> None:
+        assert self.max_shift >= 0.0
+        assert 0.0 <= self.p <= 1.0
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if self.max_shift == 0.0 or torch.rand(1).item() > self.p:
+            return tensor
+        shift = float(torch.empty(1).uniform_(-self.max_shift, self.max_shift).item())
+        lo = math.floor(shift)
+        alpha = shift - lo
+        return (1.0 - alpha) * tensor.roll(lo, dims=self.channel_dim) + (
+            alpha * tensor.roll(lo + 1, dims=self.channel_dim)
+        )
+
+
+@dataclass
+class RandomAmplitudeScaling:
+    """Applies random per-band and per-channel gain jitter to time-domain EMG
+    signals of shape (T, bands, channels), simulating cross-session skin-electrode
+    impedance and strap tension changes.
+
+    Args:
+        band_scale_range (Sequence[float]): (min, max) multiplicative gain per band.
+            (default: (0.8, 1.2))
+        channel_scale_range (Sequence[float]): (min, max) multiplicative gain per
+            electrode channel. (default: (0.9, 1.1))
+        p (float): Probability of applying scaling. (default: 0.8)
+    """
+
+    band_scale_range: Sequence[float] = (0.8, 1.2)
+    channel_scale_range: Sequence[float] = (0.9, 1.1)
+    p: float = 0.8
+
+    def __post_init__(self) -> None:
+        assert len(self.band_scale_range) == 2
+        assert 0.0 < self.band_scale_range[0] <= self.band_scale_range[1]
+        assert len(self.channel_scale_range) == 2
+        assert 0.0 < self.channel_scale_range[0] <= self.channel_scale_range[1]
+        assert 0.0 <= self.p <= 1.0
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if torch.rand(1).item() > self.p:
+            return tensor
+        _, B, C = tensor.shape
+        b_lo, b_hi = self.band_scale_range
+        c_lo, c_hi = self.channel_scale_range
+        band_gain = torch.empty(
+            (1, B, 1), device=tensor.device, dtype=tensor.dtype
+        ).uniform_(b_lo, b_hi)
+        chan_gain = torch.empty(
+            (1, B, C), device=tensor.device, dtype=tensor.dtype
+        ).uniform_(c_lo, c_hi)
+        return tensor * band_gain * chan_gain
+
+
+@dataclass
+class AdditiveGaussianNoise:
+    """Adds per-channel Gaussian noise scaled to each channel's standard
+    deviation for time-domain EMG signals of shape (T, ...).
+
+    Args:
+        noise_level_range (Sequence[float]): (min, max) noise standard deviation
+            relative to each channel's standard deviation. (default: (0.01, 0.08))
+        p (float): Probability of applying noise. (default: 0.5)
+    """
+
+    noise_level_range: Sequence[float] = (0.01, 0.08)
+    p: float = 0.5
+
+    def __post_init__(self) -> None:
+        assert len(self.noise_level_range) == 2
+        assert 0.0 <= self.noise_level_range[0] <= self.noise_level_range[1]
+        assert 0.0 <= self.p <= 1.0
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if torch.rand(1).item() > self.p:
+            return tensor
+        lo, hi = self.noise_level_range
+        scale = float(torch.empty(1).uniform_(lo, hi).item())
+        ch_std = tensor.std(dim=0, keepdim=True).clamp(min=1e-6)
+        return tensor + torch.randn_like(tensor) * (scale * ch_std)
+
+
+@dataclass
+class RandomChannelDropout:
+    """Randomly zeroes up to ``max_channels`` electrode channels per band
+    for time-domain EMG signals of shape (T, bands, channels), simulating
+    loose or dry electrodes.
+
+    Args:
+        max_channels (int): Maximum number of channels to drop per band.
+            (default: 2)
+        p (float): Probability of applying channel dropout. (default: 0.5)
+    """
+
+    max_channels: int = 2
+    p: float = 0.5
+
+    def __post_init__(self) -> None:
+        assert self.max_channels >= 0
+        assert 0.0 <= self.p <= 1.0
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if self.max_channels == 0 or torch.rand(1).item() > self.p:
+            return tensor
+        out = tensor.clone()
+        _, B, C = out.shape
+        max_drop = min(self.max_channels, C)
+        for b in range(B):
+            n_drop = int(torch.randint(0, max_drop + 1, (1,)).item())
+            if n_drop > 0:
+                idx = torch.randperm(C, device=out.device)[:n_drop]
+                out[:, b, idx] = 0.0
+        return out
+
+
+@dataclass
+class SpectrogramTimeStretch:
+    """Randomly stretches or compresses a spectrogram along the time axis
+    via linear interpolation (CTC-safe typing speed perturbation).
+
+    Args:
+        rate_range (Sequence[float]): (min, max) time-length multiplier.
+            (default: (0.9, 1.1))
+        p (float): Probability of applying time stretching. (default: 0.5)
+    """
+
+    rate_range: Sequence[float] = (0.9, 1.1)
+    p: float = 0.5
+
+    def __post_init__(self) -> None:
+        assert len(self.rate_range) == 2
+        assert 0.0 < self.rate_range[0] <= self.rate_range[1]
+        assert 0.0 <= self.p <= 1.0
+
+    def __call__(self, specgram: torch.Tensor) -> torch.Tensor:
+        if torch.rand(1).item() > self.p:
+            return specgram
+        T = specgram.shape[0]
+        trailing_shape = specgram.shape[1:]
+        lo, hi = self.rate_range
+        rate = float(torch.empty(1).uniform_(lo, hi).item())
+        new_T = max(1, int(round(T * rate)))
+        if new_T == T:
+            return specgram
+        x = specgram.reshape(T, -1).transpose(0, 1).unsqueeze(0)  # (1, D, T)
+        x = F.interpolate(x, size=new_T, mode="linear", align_corners=False)
+        return x.squeeze(0).transpose(0, 1).reshape(new_T, *trailing_shape)
+
+
+@dataclass
+class SpectralTilt:
+    """Applies a random linear tilt across log-spectrogram frequency bins,
+    simulating muscle fatigue and electrode-skin impedance spectral shifts.
+
+    Args:
+        max_tilt (float): Maximum absolute tilt in log10 units from DC to Nyquist.
+            (default: 0.25)
+        p (float): Probability of applying spectral tilt. (default: 0.5)
+    """
+
+    max_tilt: float = 0.25
+    p: float = 0.5
+
+    def __post_init__(self) -> None:
+        assert self.max_tilt >= 0.0
+        assert 0.0 <= self.p <= 1.0
+
+    def __call__(self, specgram: torch.Tensor) -> torch.Tensor:
+        if self.max_tilt == 0.0 or torch.rand(1).item() > self.p:
+            return specgram
+        F_bins = specgram.shape[-1]
+        slope = float(torch.empty(1).uniform_(-self.max_tilt, self.max_tilt).item())
+        ramp = (
+            torch.linspace(
+                -0.5, 0.5, F_bins, device=specgram.device, dtype=specgram.dtype
+            )
+            * slope
+        )
+        return specgram + ramp
