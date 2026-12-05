@@ -418,35 +418,3 @@ class SpectrogramTimeStretch:
         x = specgram.reshape(T, -1).transpose(0, 1).unsqueeze(0)  # (1, D, T)
         x = F.interpolate(x, size=new_T, mode="linear", align_corners=False)
         return x.squeeze(0).transpose(0, 1).reshape(new_T, *trailing_shape)
-
-
-@dataclass
-class SpectralTilt:
-    """Applies a random linear tilt across log-spectrogram frequency bins,
-    simulating muscle fatigue and electrode-skin impedance spectral shifts.
-
-    Args:
-        max_tilt (float): Maximum absolute tilt in log10 units from DC to Nyquist.
-            (default: 0.25)
-        p (float): Probability of applying spectral tilt. (default: 0.5)
-    """
-
-    max_tilt: float = 0.25
-    p: float = 0.5
-
-    def __post_init__(self) -> None:
-        assert self.max_tilt >= 0.0
-        assert 0.0 <= self.p <= 1.0
-
-    def __call__(self, specgram: torch.Tensor) -> torch.Tensor:
-        if self.max_tilt == 0.0 or torch.rand(1).item() > self.p:
-            return specgram
-        F_bins = specgram.shape[-1]
-        slope = float(torch.empty(1).uniform_(-self.max_tilt, self.max_tilt).item())
-        ramp = (
-            torch.linspace(
-                -0.5, 0.5, F_bins, device=specgram.device, dtype=specgram.dtype
-            )
-            * slope
-        )
-        return specgram + ramp

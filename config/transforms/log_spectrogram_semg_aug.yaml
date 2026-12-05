@@ -40,11 +40,6 @@ time_stretch:
   rate_range: [0.9, 1.1]
   p: 0.5
 
-spectral_tilt:
-  _target_: emg2qwerty.transforms.SpectralTilt
-  max_tilt: 0.25
-  p: 0.5
-
 specaug:
   _target_: emg2qwerty.transforms.SpecAugment
   n_time_masks: 3
@@ -65,7 +60,6 @@ transforms:
     - ${temporal_jitter}
     - ${logspec}
     - ${time_stretch}
-    - ${spectral_tilt}
     - ${specaug}
 
   val:

@@ -31,7 +31,6 @@ from emg2qwerty.modules import (
     MyoTextFullyConnectedBlock,
     TransformerEncoder,
     ConformerEncoder,
-    ConvTransformerEncoder,
 )
 from emg2qwerty.transforms import Transform
 
@@ -271,8 +270,9 @@ class TDSConvCTCModule(pl.LightningModule):
         self._epoch_end("test")
 
     def configure_optimizers(self) -> dict[str, Any]:
+        params = utils.build_optimizer_params(self, self.hparams.optimizer)
         return utils.instantiate_optimizer_and_scheduler(
-            self.parameters(),
+            params,
             optimizer_config=self.hparams.optimizer,
             lr_scheduler_config=self.hparams.lr_scheduler,
         )
@@ -534,8 +534,9 @@ class TransformerCTCModule(pl.LightningModule):
         self._epoch_end("test")
 
     def configure_optimizers(self) -> dict[str, Any]:
+        params = utils.build_optimizer_params(self, self.hparams.optimizer)
         return utils.instantiate_optimizer_and_scheduler(
-            self.parameters(),
+            params,
             optimizer_config=self.hparams.optimizer,
             lr_scheduler_config=self.hparams.lr_scheduler,
         )
