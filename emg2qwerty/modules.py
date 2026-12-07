@@ -35,7 +35,7 @@ class SpectrogramNorm(nn.Module):
         self.batch_norm = nn.BatchNorm2d(channels)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        #inputs = inputs[:, :, :, ::2, :]
+        inputs = inputs[:, :, :, ::2, :]
         T, N, bands, C, freq = inputs.shape  # (T, N, bands=2, C=16, freq)
         assert self.channels == bands * C
 
@@ -418,7 +418,12 @@ class MyoTextBiLSTMBlock(nn.Module):
         self.bilstm = nn.LSTM(input_size=input_size, hidden_size=hidden_size, num_layers=num_layers, batch_first=batch_first, dropout=dropout, bidirectional=bidirectional)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        output, _ = self.bilstm(inputs)
+        x = inputs.contiguous()
+        if not self.training:
+            with torch.backends.cudnn.flags(enabled=False):
+                output, _ = self.bilstm(x)
+        else:
+            output, _ = self.bilstm(x)
         return output # TNC
 
 class MyoTextAttentionBlock(nn.Module):

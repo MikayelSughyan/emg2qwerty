@@ -145,7 +145,7 @@ class WindowedEMGDataModule(pl.LightningDataModule):
 
 class TDSConvCTCModule(pl.LightningModule):
     NUM_BANDS: ClassVar[int] = 2
-    ELECTRODE_CHANNELS: ClassVar[int] = 16
+    ELECTRODE_CHANNELS: ClassVar[int] = 8
 
     def __init__(
         self,
@@ -287,7 +287,7 @@ class MyoTextCTCModule(TDSConvCTCModule):
             optimizer: DictConfig,
             lr_scheduler: DictConfig,
             decoder: DictConfig,
-            use_vanilla: bool,
+            use_vanilla: bool = False,
     ) -> None:
         super().__init__(
             in_features=in_features,
