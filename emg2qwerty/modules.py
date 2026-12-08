@@ -28,14 +28,16 @@ class SpectrogramNorm(nn.Module):
             Should be equal to num_bands * electrode_chanels.
     """
 
-    def __init__(self, channels: int) -> None:
+    def __init__(self, channels: int, channel_stride: int = 1) -> None:
         super().__init__()
         self.channels = channels
+        self.channel_stride = channel_stride
 
         self.batch_norm = nn.BatchNorm2d(channels)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        inputs = inputs[:, :, :, ::2, :]
+        if self.channel_stride > 1:
+            inputs = inputs[:, :, :, :: self.channel_stride, :]
         T, N, bands, C, freq = inputs.shape  # (T, N, bands=2, C=16, freq)
         assert self.channels == bands * C
 

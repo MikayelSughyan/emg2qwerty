@@ -149,24 +149,33 @@ class TDSConvCTCModule(pl.LightningModule):
 
     def __init__(
         self,
-        in_features: int,
         mlp_features: Sequence[int],
         block_channels: Sequence[int],
         kernel_width: int,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
+        in_features: int | None = None,
+        num_channels: int | None = None,
+        n_fft: int = 64,
     ) -> None:
         super().__init__()
         self.save_hyperparameters()
 
         num_features = self.NUM_BANDS * mlp_features[-1]
 
+        num_channels, channel_stride, in_features = _resolve_channel_config(
+            num_channels=num_channels,
+            in_features=in_features,
+            n_fft=n_fft,
+            num_bands=self.NUM_BANDS,
+        )
+
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.model = nn.Sequential(
             # (T, N, bands=2, C=16, freq)
-            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            SpectrogramNorm(channels=num_channels, channel_stride=channel_stride),
             # (T, N, bands=2, mlp_features[-1])
             MultiBandRotationInvariantMLP(
                 in_features=in_features,
@@ -280,7 +289,6 @@ class TDSConvCTCModule(pl.LightningModule):
 class MyoTextCTCModule(TDSConvCTCModule):
     def __init__(
             self,
-            in_features: int,
             mlp_features: Sequence[int],
             block_channels: Sequence[int],
             kernel_width: int,
@@ -288,9 +296,14 @@ class MyoTextCTCModule(TDSConvCTCModule):
             lr_scheduler: DictConfig,
             decoder: DictConfig,
             use_vanilla: bool = False,
+            in_features: int | None = None,
+            num_channels: int | None = None,
+            n_fft: int = 64,
     ) -> None:
         super().__init__(
             in_features=in_features,
+            num_channels=num_channels,
+            n_fft=n_fft,
             mlp_features=mlp_features,
             block_channels=block_channels,
             kernel_width=kernel_width,
@@ -300,6 +313,13 @@ class MyoTextCTCModule(TDSConvCTCModule):
         )
         self.save_hyperparameters()
         num_features = self.NUM_BANDS * mlp_features[-1]
+        
+        num_channels, channel_stride, in_features = _resolve_channel_config(
+            num_channels=num_channels,
+            in_features=in_features,
+            n_fft=n_fft,
+            num_bands=self.NUM_BANDS,
+        )
         self.use_vanilla = use_vanilla
 
         bilstm_dropout = 0.2
@@ -311,7 +331,7 @@ class MyoTextCTCModule(TDSConvCTCModule):
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.model = nn.Sequential(
             # (T, N, bands=2, C=16, freq)
-            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            SpectrogramNorm(channels=num_channels, channel_stride=channel_stride),
             # (T, N, bands=2, mlp_features[-1])
             MultiBandRotationInvariantMLP(
                 in_features=in_features,
@@ -380,7 +400,6 @@ class TransformerCTCModule(pl.LightningModule):
 
     def __init__(
         self,
-        in_features: int,
         mlp_features: Sequence[int],
         d_model: int,
         nhead: int,
@@ -393,6 +412,9 @@ class TransformerCTCModule(pl.LightningModule):
         activation: str = "gelu",
         eval_chunk_size: int | None = 500,
         eval_chunk_context: int = 64,
+        in_features: int | None = None,
+        num_channels: int | None = None,
+        n_fft: int = 64,
         # block_channels: Sequence[int],
         # kernel_width: int,
     ) -> None:
@@ -401,11 +423,17 @@ class TransformerCTCModule(pl.LightningModule):
 
         num_features = self.NUM_BANDS * mlp_features[-1]
 
+        num_channels, channel_stride, in_features = _resolve_channel_config(
+            num_channels=num_channels,
+            in_features=in_features,
+            n_fft=n_fft,
+            num_bands=self.NUM_BANDS,
+        )
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.frontend = nn.Sequential(
             # (T, N, bands=2, C=16, freq)
-            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            SpectrogramNorm(channels=num_channels, channel_stride=channel_stride),
             # (T, N, bands=2, mlp_features[-1])
             MultiBandRotationInvariantMLP(
                 in_features=in_features,
@@ -543,11 +571,10 @@ class TransformerCTCModule(pl.LightningModule):
 
 class ConformerCTCModule(pl.LightningModule):
     NUM_BANDS: ClassVar[int] = 2
-    ELECTRODE_CHANNELS: ClassVar[int] = 16
+    ELECTRODE_CHANNELS: ClassVar[int] = 8
 
     def __init__(
         self,
-        in_features: int,
         mlp_features: Sequence[int],
         d_model: int,
         nhead: int,
@@ -562,15 +589,25 @@ class ConformerCTCModule(pl.LightningModule):
         stem_kernel_size: int = 5,
         eval_chunk_size: int | None = 250,
         eval_chunk_context: int = 32,
+        in_features: int | None = None,
+        num_channels: int | None = None,
+        n_fft: int = 64,
     ) -> None:
         super().__init__()
         self.save_hyperparameters()
 
         num_features = self.NUM_BANDS * mlp_features[-1]
 
+        num_channels, channel_stride, in_features = _resolve_channel_config(
+            num_channels=num_channels,
+            in_features=in_features,
+            n_fft=n_fft,
+            num_bands=self.NUM_BANDS,
+        )
+
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.frontend = nn.Sequential(
-            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            SpectrogramNorm(channels=num_channels, channel_stride=channel_stride),
             MultiBandRotationInvariantMLP(
                 in_features=in_features,
                 mlp_features=mlp_features,
@@ -684,3 +721,32 @@ class ConformerCTCModule(pl.LightningModule):
             optimizer_config=self.hparams.optimizer,
             lr_scheduler_config=self.hparams.lr_scheduler,
         )
+
+def _resolve_channel_config(
+    num_channels: int | None,
+    in_features: int | None,
+    n_fft: int = 64,
+    num_bands: int = 2,
+    raw_electrode_channels: int = 16,
+) -> tuple[int, int, int]:
+    """Return (num_channels, channel_stride, in_features) for 16 or 32 channels."""
+    freq_bins = n_fft // 2 + 1
+    if num_channels is None:
+        if in_features is None:
+            num_channels = num_bands * raw_electrode_channels
+        else:
+            num_channels = (in_features // freq_bins) * num_bands
+    if num_channels not in (4, 8, 16, 32):
+        raise ValueError(f"num_channels must be 4, 8, 16, or 32, got {num_channels}")
+
+    electrode_channels = num_channels // num_bands  # 8 or 16
+    channel_stride = raw_electrode_channels // electrode_channels  # 2 or 1
+    expected_in_features = freq_bins * electrode_channels  # 264 or 528
+    if in_features is None:
+        in_features = expected_in_features
+    elif in_features != expected_in_features:
+        raise ValueError(
+            f"in_features={in_features} does not match num_channels={num_channels} "
+            f"(expected {expected_in_features} for n_fft={n_fft})"
+        )
+    return num_channels, channel_stride, in_features
